@@ -378,7 +378,7 @@ async function addSource(bytes){
   S.src.push({bytes,doc,cache:{},tc:{},th:{}});return S.src.length-1;
 }
 async function getPg(si,i){const s=S.src[si];return s.cache[i]||(s.cache[i]=await s.doc.getPage(i+1));}
-async function mkPages(si){const n=S.src[si].doc.numPages,out=[];for(let i=0;i<n;i++)out.push({id:uid++,src:si,idx:i,rot:0,an:[],pdf:await getPg(si,i)});return out;}
+async function mkPages(si){const n=S.src[si].doc.numPages,out=[];for(let i=0;i<n;i++)out.push({id:uid++,src:si,idx:i,rot:0,an:[],gp:[],pdf:await getPg(si,i)});return out;}
 const tcOf=p=>S.src[p.src].tc[p.idx];
 async function loadTc(p){
   const s=S.src[p.src];if(s.tc[p.idx])return s.tc[p.idx];
@@ -390,7 +390,7 @@ async function loadTc(p){
 }
 
 /* ---------- desfer ---------- */
-const snapOf=()=>JSON.stringify(S.pages.map(p=>({id:p.id,src:p.src,idx:p.idx,rot:p.rot,an:p.an})));
+const snapOf=()=>JSON.stringify(S.pages.map(p=>({id:p.id,src:p.src,idx:p.idx,rot:p.rot,an:p.an,gp:p.gp||[]})));
 const ub=()=>{$('#bUndo').disabled=!S.U.length;$('#bRedo').disabled=!S.R.length;};
 function snap(){S.U.push(snapOf());if(S.U.length>100)S.U.shift();S.R=[];ub();}
 async function restore(js){const arr=JSON.parse(js),out=[];for(const o of arr){o.pdf=await getPg(o.src,o.idx);out.push(o);}S.pages=out;S.sel=null;S.cur=Math.min(S.cur,out.length-1);const y=$('#view').scrollTop;layout();$('#view').scrollTop=y;updProps();}
@@ -413,15 +413,83 @@ function layout(){
 }
 function size(p){p.v=vp(p);p.el.style.width=p.v.width+'px';p.el.style.height=p.v.height+'px';drawOv(p);drawFm(p);}
 async function renderPage(p){
-  const key=S.zoom+'|'+tr(p);if(p.rk===key)return;p.rk=key;
+  const gp=p.gp||[],key=S.zoom+'|'+tr(p)+'|'+(gp.length?JSON.stringify(gp):'');if(p.rk===key)return;p.rk=key;
   if(p.task){try{p.task.cancel();}catch(e){}}
-  const v=p.v,d=Math.min(window.devicePixelRatio||1,2),off=document.createElement('canvas');
+  // amb línies esborrades i espai tancat es pinta sense girar, es mou el contingut i després es gira
+  const R=tr(p),v=gp.length?p.pdf.getViewport({scale:S.zoom,rotation:0}):p.v,d=Math.min(window.devicePixelRatio||1,2);
+  let off=document.createElement('canvas');
   off.width=Math.floor(v.width*d);off.height=Math.floor(v.height*d);
   // ENABLE_FORMS: els camps de formulari no es pinten al canvas, els posa la capa .fm
   const t=p.pdf.render({canvasContext:off.getContext('2d'),viewport:v,transform:d!==1?[d,0,0,d,0,0]:undefined,annotationMode:pdfjsLib.AnnotationMode.ENABLE_FORMS});p.task=t;
   try{await t.promise;}catch(e){if(p.rk===key)p.rk=null;return;}
   if(p.rk!==key)return;
+  if(gp.length){gapCanvas(off,v,gp,d);if(R)off=rotCanvas(off,R);}
   p.cv.width=off.width;p.cv.height=off.height;p.cv.getContext('2d').drawImage(off,0,0);
+}
+/* ---------- tancar l'espai de les línies esborrades ----------
+   p.gp = [{x0,x1,b0,b1,h,yb,er:[[x0,y0,x1,y1]],ks:[k]}], en ordre. Cada pas, en coordenades PDF tal com es veia la pàgina
+   en aquell moment: pinta de blanc els rectangles er (el text esborrat), treu la franja b0..b1 entre x0 i x1 i
+   puja h punts el que hi ha a sota dins d'aquesta columna, fins a yb (el que queda molt separat, com un peu de pàgina, no es mou). */
+// posició actual (en pantalla) d'un punt del PDF original; null si ha quedat dins d'una franja treta
+function visY(p,x,y){for(const g of p.gp||[]){if(x>=g.x0&&x<=g.x1){if(y>g.b0&&y<g.b1)return null;if(y<=g.b0&&y>=(g.yb??-1e9))y+=g.h;}}return y;}
+const gapHid=(p,k)=>(p.gp||[]).some(g=>g.ks&&g.ks.includes(k));
+function gapCanvas(cv,v0,gp,dd){
+  const g=cv.getContext('2d'),P=(x,y)=>{const q=v0.convertToViewportPoint(x,y);return[q[0]*dd,q[1]*dd];};
+  g.fillStyle='#fff';
+  for(const op of gp){
+    for(const r of op.er){const A=P(r[0],r[1]),B=P(r[2],r[3]);g.fillRect(Math.min(A[0],B[0]),Math.min(A[1],B[1]),Math.abs(A[0]-B[0]),Math.abs(A[1]-B[1]));}
+    const A=P(op.x0,op.b0),B=P(op.x1,op.b1),x=Math.max(0,Math.floor(Math.min(A[0],B[0]))),w=Math.min(cv.width-x,Math.ceil(Math.abs(B[0]-A[0])));
+    const top=Math.round(Math.min(A[1],B[1])),bot=Math.round(Math.max(A[1],B[1])),hp=bot-top;
+    const end=op.yb!=null&&op.yb>-1e8?Math.min(cv.height,Math.round(P(op.x0,op.yb)[1])):cv.height,below=end-bot;
+    if(w<=0||hp<=0)continue;
+    if(below>0){const t=document.createElement('canvas');t.width=w;t.height=below;t.getContext('2d').drawImage(cv,x,bot,w,below,0,0,w,below);g.drawImage(t,x,top);}
+    g.fillRect(x,end-hp,w,hp);
+  }
+}
+function rotCanvas(c,R){
+  const o=document.createElement('canvas'),sw=R%180!==0;o.width=sw?c.height:c.width;o.height=sw?c.width:c.height;
+  const g=o.getContext('2d');
+  if(R===90){g.translate(o.width,0);}else if(R===180){g.translate(o.width,o.height);}else if(R===270){g.translate(0,o.height);}
+  g.rotate(R*Math.PI/180);g.drawImage(c,0,0);return o;
+}
+// en esborrar del tot un tros de text: si la línia (dins la seva columna) ha quedat buida, tanca l'espai
+function closeGap(p,i){
+  const a=p.an[i],t=tcOf(p),it=t&&a&&t.items[a.k];if(!it)return false;
+  const[ia,ib,ic,id0,ie,iff]=it.transform;if(Math.abs(ib)>.01||Math.abs(ic)>.01||id0<=0)return false;
+  const dead=new Set(p.an.filter(q=>q.t==='text'&&q.k!=null&&!(q.text||'').trim()).map(q=>q.k));
+  // tots els trossos de text tal com es veuen ara
+  const L=[];t.items.forEach((x,k)=>{
+    if(!x.str||!x.str.trim()||gapHid(p,k))return;const[,b,c,d,e,f]=x.transform;if(Math.abs(b)>.01||Math.abs(c)>.01||d<=0)return;
+    const y=visY(p,e+x.width/2,f);if(y==null)return;L.push({k,x0:e,x1:e+x.width,y,d,dead:dead.has(k)});
+  });
+  const me=L.find(q=>q.k===a.k);if(!me)return false;const D=me.d;
+  // trossos de la mateixa línia, agrupats per proximitat (columnes)
+  const line=L.filter(q=>Math.abs(q.y-me.y)<D*.45).sort((u,v)=>u.x0-v.x0);
+  let s=line.indexOf(me),e=s;
+  while(s>0&&line[s].x0-line[s-1].x1<D*2.5)s--;
+  while(e<line.length-1&&line[e+1].x0-line[e].x1<D*2.5)e++;
+  const grp=line.slice(s,e+1);if(grp.some(q=>!q.dead))return false;     // encara hi ha text a la línia
+  const vb=p.pdf.view,gx0=Math.min(...grp.map(q=>q.x0)),gx1=Math.max(...grp.map(q=>q.x1));
+  const x0=s>0?(line[s-1].x1+gx0)/2:vb[0],x1=e<line.length-1?(gx1+line[e+1].x0)/2:vb[2];
+  const inCol=q=>q.x1>x0&&q.x0<x1&&!grp.includes(q);
+  const below=L.filter(q=>inCol(q)&&q.y<me.y-D*.3),above=L.filter(q=>inCol(q)&&q.y>me.y+D*.3);
+  const nx=below.length?below.reduce((u,v)=>v.y>u.y?v:u):null,pv=above.length?above.reduce((u,v)=>v.y<u.y?v:u):null;
+  const pitch=nx?me.y-nx.y:Infinity,ppitch=pv?pv.y-me.y:Infinity;
+  const h=pitch<=D*2.2?pitch:ppitch<=D*2.2?ppitch:D*1.25;
+  const b1=Math.min(me.y+D*.98,pv?pv.y-pv.d*.28:Infinity),b0=b1-h;
+  // el bloc que puja s'acaba en el primer salt gran (peu de pàgina, una altra secció lluny)
+  let yb=-1e9,py=me.y;for(const q of below.slice().sort((u,v)=>v.y-u.y)){if(py-q.y>Math.max(D*5,50)){yb=q.y+q.d*.98+2;break;}py=q.y;}
+  if(L.some(q=>q.x1>x0&&q.x0<x1&&!grp.includes(q)&&q.y>b0&&q.y<b1))return false;   // hi ha alguna cosa més a la franja
+  const op={x0,x1,b0,b1,h,yb,ks:grp.map(q=>q.k),er:[]};
+  // treu les anotacions de text dels trossos esborrats (el seu rectangle blanc passa a ser part del pas)
+  for(let j=p.an.length-1;j>=0;j--){const q=p.an[j];if(q.t==='text'&&q.k!=null&&op.ks.includes(q.k)&&!(q.text||'').trim()){
+    if(q.cover)op.er.push([Math.min(q.cover[0][0],q.cover[1][0]),Math.min(q.cover[0][1],q.cover[1][1]),Math.max(q.cover[0][0],q.cover[1][0]),Math.max(q.cover[0][1],q.cover[1][1])]);
+    p.an.splice(j,1);}}
+  // la resta d'anotacions que hi ha per sota dins la columna pugen amb el text
+  const mv=q=>{if(q&&q[0]>=x0&&q[0]<=x1&&q[1]<=b0&&q[1]>=yb)q[1]+=h;};
+  for(const q of p.an){mv(q.a);mv(q.b);mv(q.o);if(q.pts)q.pts.forEach(mv);if(q.cover){mv(q.cover[0]);mv(q.cover[1]);}}
+  (p.gp||(p.gp=[])).push(op);
+  return true;
 }
 function setZoom(z){
   commitEdit();z=Math.max(.25,Math.min(4,z));const view=$('#view'),r=view.scrollTop/Math.max(1,view.scrollHeight);
@@ -488,8 +556,9 @@ function edBoxes(p){
   const t=tcOf(p);if(!t){loadTc(p).then(()=>{if(S.tool==='edit')rd(p);});return;}
   const used=new Set(p.an.filter(a=>a.k!=null).map(a=>a.k)),f=document.createDocumentFragment();
   t.items.forEach((it,k)=>{
-    if(used.has(k)||!it.str||!it.str.trim())return;
-    const[a,b,c,d,e,ff]=it.transform;if(Math.abs(b)>.01||Math.abs(c)>.01||a<=0||d<=0)return;
+    if(used.has(k)||!it.str||!it.str.trim()||gapHid(p,k))return;
+    const[a,b,c,d,e,f0]=it.transform;if(Math.abs(b)>.01||Math.abs(c)>.01||a<=0||d<=0)return;
+    const ff=visY(p,e+it.width/2,f0);if(ff==null)return;
     const r=box(p,[e,ff-d*.25],[e+it.width,ff+d*.95]);
     const x=document.createElement('div');x.className='etx';x.dataset.k=k;
     Object.assign(x.style,{left:r.x+'px',top:r.y+'px',width:r.w+'px',height:r.h+'px'});f.append(x);
@@ -712,12 +781,13 @@ function commitEdit(){
   const{p,i,el,isNew,before}=E,a=p.an[i];
   if(a){a.text=el.innerText.replace(/\r/g,'').replace(/\n$/,'');
     if(!a.text.trim()&&!a.cover){p.an.splice(i,1);if(S.sel&&S.sel.p===p)S.sel=null;if(isNew){S.U.pop();ub();}}
-    else if(before&&before!==snapOf()){S.U.push(before);S.R=[];ub();}}
+    else if(before&&before!==snapOf()){S.U.push(before);S.R=[];ub();}
+    if(a.k!=null&&!a.text.trim()){const st=snapOf();if(closeGap(p,i)){S.U.push(st);S.R=[];ub();S.sel=null;p.rk=null;renderPage(p);toast("Línia esborrada: el text de sota ha pujat. Ctrl+Z per deixar-hi l'espai en blanc.");}}}
   drawOv(p);updProps();
 }
 function replaceText(p,k){
   const t=tcOf(p),it=t&&t.items[k];if(!it)return;
-  const d=it.transform[3],e=it.transform[4],f=it.transform[5],sz=Math.round(d*100)/100;
+  const d=it.transform[3],e=it.transform[4],f=visY(p,e+it.width/2,it.transform[5]),sz=Math.round(d*100)/100;if(f==null)return;
   const fam=((t.styles||{})[it.fontName]||{}).fontFamily||'';
   const F=/mono/i.test(fam)?'Courier':(/serif/i.test(fam)&&!/sans/i.test(fam))?'TimesRoman':'Helvetica';
   snap();
@@ -889,7 +959,7 @@ async function pageAct(k){
   if((k==='up'&&i===0)||(k==='dn'&&i===S.pages.length-1))return;
   snap();
   if(k==='rl'||k==='rr')p.rot=(p.rot+(k==='rr'?90:270))%360;
-  else if(k==='dup'){S.pages.splice(i+1,0,{id:uid++,src:p.src,idx:p.idx,rot:p.rot,an:clone(p.an),pdf:p.pdf});S.cur=i+1;}
+  else if(k==='dup'){S.pages.splice(i+1,0,{id:uid++,src:p.src,idx:p.idx,rot:p.rot,an:clone(p.an),gp:clone(p.gp||[]),pdf:p.pdf});S.cur=i+1;}
   else if(k==='up'){S.pages.splice(i-1,0,S.pages.splice(i,1)[0]);S.cur=i-1;}
   else if(k==='dn'){S.pages.splice(i+1,0,S.pages.splice(i,1)[0]);S.cur=i+1;}
   else if(k==='del'){S.pages.splice(i,1);S.cur=Math.min(i,S.pages.length-1);}
@@ -900,10 +970,10 @@ async function pageAct(k){
 let hits=[],hk=-1,lastQ='';
 async function search(dir){
   const q=$('#q').value.trim().toLowerCase();if(!q){hits=[];$('#qn').textContent='';return;}
-  if(q!==lastQ){lastQ=q;hits=[];hk=-1;for(const p of S.pages){const t=await loadTc(p);t.items.forEach((it,k)=>{let j=it.str.toLowerCase().indexOf(q);while(j>=0){hits.push({p,k,j});j=it.str.toLowerCase().indexOf(q,j+1);}});}}
+  if(q!==lastQ){lastQ=q;hits=[];hk=-1;for(const p of S.pages){const t=await loadTc(p);t.items.forEach((it,k)=>{if(gapHid(p,k)||visY(p,it.transform[4]+it.width/2,it.transform[5])==null)return;let j=it.str.toLowerCase().indexOf(q);while(j>=0){hits.push({p,k,j});j=it.str.toLowerCase().indexOf(q,j+1);}});}}
   if(!hits.length){$('#qn').textContent='0 resultats';return;}
   hk=(hk+dir+hits.length)%hits.length;const h=hits[hk];$('#qn').textContent=(hk+1)+' / '+hits.length;
-  const p=h.p,it=tcOf(p).items[h.k],tx=pdfjsLib.Util.transform(p.v.transform,it.transform),fh=Math.hypot(tx[2],tx[3]),L=it.str.length||1;
+  const p=h.p,it=tcOf(p).items[h.k],T=it.transform.slice();T[5]=visY(p,T[4]+it.width/2,T[5])??T[5];const tx=pdfjsLib.Util.transform(p.v.transform,T),fh=Math.hypot(tx[2],tx[3]),L=it.str.length||1;
   const W=it.width*S.zoom,x=tx[4]+W*h.j/L,w=Math.max(6,W*q.length/L),y=tx[5]-fh;
   const f=document.createElement('div');f.className='flash';Object.assign(f.style,{left:x-2+'px',top:y-2+'px',width:w+4+'px',height:fh*1.25+4+'px'});p.ov.append(f);setTimeout(()=>f.remove(),2700);
   const view=$('#view');view.scrollTo({top:p.el.offsetTop+y-view.clientHeight/3,left:Math.max(0,p.el.offsetLeft+x-view.clientWidth/2),behavior:'smooth'});
@@ -980,12 +1050,13 @@ $('#oCancel').addEventListener('click',closeOcr);
 $('#oCopy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(ocrText);toast('Text copiat');}catch(e){toast("No s'ha pogut copiar");}});
 $('#ocrM').addEventListener('pointerdown',e=>{if(e.target.id==='ocrM'&&!ocrRun)closeOcr();});
 // en desar: les paraules reconegudes van com a text invisible (mode 3) damunt la imatge, com fan els PDF escanejats amb OCR
-function ocrLayer(pg,f,oc,used){
+function ocrLayer(pg,f,oc,used,p){
   const L=PDFLib,key=pg.node.newFontDictionary('PlecOCR',f.ref),ops=[L.pushGraphicsState(),L.beginText(),L.setTextRenderingMode(L.TextRenderingMode.Invisible)];
   oc.words.forEach((w,j)=>{
-    if(used.has(oc.base+j))return;  // paraula reescrita amb «Edita text»
+    if(used.has(oc.base+j)||gapHid(p,oc.base+j))return;  // paraula reescrita o esborrada amb «Edita text»
+    const y=visY(p,w.o[0]+w.w/2,w.o[1]);if(y==null)return;
     const th=w.r*Math.PI/180,c=Math.cos(th),n=Math.sin(th);
-    ops.push(L.setFontAndSize(key,w.size),L.setTextMatrix(w.sx*c,w.sx*n,-n,c,w.o[0],w.o[1]),L.showText(f.encodeText(w.s)));
+    ops.push(L.setFontAndSize(key,w.size),L.setTextMatrix(w.sx*c,w.sx*n,-n,c,w.o[0],y),L.showText(f.encodeText(w.s)));
   });
   ops.push(L.endText(),L.popGraphicsState());pg.pushOperators(...ops);
 }
@@ -1079,6 +1150,110 @@ function cmAnnot(out,pg,a){
     pg.node.addAnnot(rr);
   }
 }
+// pàgina amb línies esborrades i l'espai tancat: el contingut original es torna a dibuixar a trossos (retallats i
+// desplaçats), de manera que continua essent text i vectors. Cada tros porta només el text que hi cau (així el text
+// no surt repetit en cercar o copiar) i el text de les franges esborrades desapareix del fitxer.
+const latin1=u=>{let r='';for(let i=0;i<u.length;i+=8192)r+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return r;};
+const unLatin1=s=>{const u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i)&255;return u;};
+// separa un flux de contingut PDF en valors i operadors (amb la posició al text original)
+function cTok(s){
+  const out=[],n=s.length,ws=c=>c===32||c===10||c===13||c===9||c===12||c===0,dl=c=>c===40||c===41||c===60||c===62||c===91||c===93||c===123||c===125||c===47||c===37;
+  let i=0;
+  while(i<n){
+    const c=s.charCodeAt(i);
+    if(ws(c)){i++;continue;}
+    if(c===37){while(i<n&&s[i]!=='\n'&&s[i]!=='\r')i++;continue;}
+    const a=i;
+    if(c===40){let d=1;i++;while(i<n&&d){const ch=s[i];if(ch==='\\'){i+=2;continue;}if(ch==='(')d++;else if(ch===')')d--;i++;}out.push({t:'v',a,b:i});continue;}
+    if(c===60){if(s[i+1]==='<'){i+=2;out.push({t:'v',a,b:i});continue;}const e=s.indexOf('>',i);i=e<0?n:e+1;out.push({t:'v',a,b:i});continue;}
+    if(c===62){i+=s[i+1]==='>'?2:1;out.push({t:'v',a,b:i});continue;}
+    if(c===91||c===93||c===123||c===125||c===41){i++;out.push({t:'v',a,b:i});continue;}
+    if(c===47){i++;while(i<n&&!ws(s.charCodeAt(i))&&!dl(s.charCodeAt(i)))i++;out.push({t:'v',a,b:i});continue;}
+    while(i<n&&!ws(s.charCodeAt(i))&&!dl(s.charCodeAt(i)))i++;
+    const w=s.slice(a,i);
+    if(/^[+-]?(\d+\.?\d*|\.\d+)$/.test(w)){out.push({t:'v',a,b:i,num:+w});continue;}
+    if(w==='true'||w==='false'||w==='null'){out.push({t:'v',a,b:i});continue;}
+    if(w==='BI'){  // imatge en línia: tot fins a EI és un sol bloc
+      let q=s.indexOf('ID',i);q=q<0?n:q+3;let m=-1;
+      for(;q<n-1;q++)if(s[q]==='E'&&s[q+1]==='I'&&ws(s.charCodeAt(q-1))&&(q+2>=n||ws(s.charCodeAt(q+2))||dl(s.charCodeAt(q+2)))){m=q;break;}
+      i=m<0?n:m+2;out.push({t:'op',a,b:i,v:'BI'});continue;
+    }
+    out.push({t:'op',a,b:i,v:w});
+  }
+  return out;
+}
+// reescriu el contingut traient els operadors de text l'origen dels quals no compleix keep(x,y)
+function textOnly(s,keep){
+  const T=cTok(s),I=[1,0,0,1,0,0],st=[];
+  const mul=(m,n)=>[m[0]*n[0]+m[1]*n[2],m[0]*n[1]+m[1]*n[3],m[2]*n[0]+m[3]*n[2],m[2]*n[1]+m[3]*n[3],m[4]*n[0]+m[5]*n[2]+n[4],m[4]*n[1]+m[5]*n[3]+n[5]];
+  let CTM=I,Tm=I,Tlm=I,TL=0,pend=[],res=[];
+  const raw=t=>s.slice(t.a,t.b);
+  for(const tk of T){
+    if(tk.t==='v'){pend.push(tk);continue;}
+    const op=tk.v,N=pend.map(t=>t.num);let keepOp=true,rep=null;
+    switch(op){
+      case 'q':st.push(CTM);break;
+      case 'Q':CTM=st.pop()||I;break;
+      case 'cm':if(N.length===6&&N.every(v=>isFinite(v)))CTM=mul(N,CTM);break;
+      case 'BT':Tm=Tlm=I;break;
+      case 'Td':case 'TD':Tlm=mul([1,0,0,1,N[0]||0,N[1]||0],Tlm);Tm=Tlm;if(op==='TD')TL=-(N[1]||0);break;
+      case 'Tm':if(N.length===6&&N.every(v=>isFinite(v)))Tm=Tlm=N.slice();break;
+      case 'TL':TL=N[0]||0;break;
+      case 'T*':Tlm=mul([1,0,0,1,0,-TL],Tlm);Tm=Tlm;break;
+      case "'":case '"':Tlm=mul([1,0,0,1,0,-TL],Tlm);Tm=Tlm;  // i continua com un Tj
+      case 'Tj':case 'TJ':{
+        const M=mul(Tm,CTM);
+        if(!keep(M[4],M[5])){keepOp=false;if(op==="'")rep='T*';else if(op==='"'&&pend.length>=3)rep=raw(pend[0])+' Tw '+raw(pend[1])+' Tc T*';}
+        break;
+      }
+    }
+    if(keepOp){for(const p of pend)res.push(raw(p));res.push(raw(tk)+'\n');}
+    else if(rep)res.push(rep+'\n');
+    pend=[];
+  }
+  return res.join(' ');
+}
+function gapPage(out,pg,gp){
+  const L=PDFLib,{PDFName,PDFArray,PDFRawStream}=L,cx=out.context,mb=pg.getMediaBox(),BIG=1e5;
+  // trossos de la pàgina original i quant ha de baixar/pujar cadascun
+  let pcs=[{x0:-BIG,x1:BIG,y0:-BIG,y1:BIG,dy:0}];
+  for(const op of gp){
+    const nx=[];
+    for(const c of pcs){
+      const ix0=Math.max(c.x0,op.x0),ix1=Math.min(c.x1,op.x1);
+      if(ix1<=ix0){nx.push(c);continue;}
+      if(c.x0<ix0)nx.push({...c,x1:ix0});if(ix1<c.x1)nx.push({...c,x0:ix1});
+      const vy0=c.y0+c.dy,vy1=c.y1+c.dy;
+      if(vy1>op.b1)nx.push({x0:ix0,x1:ix1,y0:Math.max(vy0,op.b1)-c.dy,y1:c.y1,dy:c.dy});
+      const yb=op.yb??-1e9;
+      if(vy0<op.b0&&vy1>yb)nx.push({x0:ix0,x1:ix1,y0:Math.max(vy0,yb)-c.dy,y1:Math.min(vy1,op.b0)-c.dy,dy:c.dy+op.h});
+      if(vy0<yb)nx.push({x0:ix0,x1:ix1,y0:c.y0,y1:Math.min(vy1,yb)-c.dy,dy:c.dy});
+    }
+    pcs=nx.filter(c=>c.x1-c.x0>.01&&c.y1-c.y0>.01);
+  }
+  // rectangles blancs (restes del text esborrat), portats a coordenades del contingut original
+  const er=[];gp.forEach((op,t)=>op.er.forEach(r=>{
+    const cx0=(r[0]+r[2])/2,un=y=>{for(let j=t-1;j>=0;j--){const o=gp[j];if(cx0>=o.x0&&cx0<=o.x1&&y<o.b1&&y>=(o.yb??-1e9)+o.h)y-=o.h;}return y;};
+    er.push([r[0],un(r[1]),r[2],un(r[3])]);
+  }));
+  // contingut original (ja copiat a aquest document)
+  let C=cx.lookup(pg.node.get(PDFName.of('Contents')));
+  const parts=C instanceof PDFArray?C.asArray().map(r=>cx.lookup(r)):C?[C]:[];
+  const src=parts.map(x=>latin1(x instanceof PDFRawStream?L.decodePDFRawStream(x).decode():x.getContents())).join('\n');
+  const resRef=pg.node.get(PDFName.of('Resources')),res=cx.lookup(resRef);
+  pg.node.set(PDFName.of('Resources'),res?res.clone(cx):cx.obj({}));
+  pg.node.set(PDFName.of('Contents'),cx.obj([]));
+  const ops=[];
+  pcs.forEach((c,n)=>{
+    const keep=(x,y)=>x>=c.x0&&x<c.x1&&y>=c.y0&&y<c.y1;
+    const xo=cx.register(cx.flateStream(unLatin1(textOnly(src,keep)),{Type:'XObject',Subtype:'Form',BBox:[mb.x,mb.y,mb.x+mb.width,mb.y+mb.height],Resources:resRef||cx.obj({})}));
+    const nm=pg.node.newXObject('PlecP',xo);
+    ops.push(L.pushGraphicsState(),L.rectangle(c.x0,c.y0+c.dy,c.x1-c.x0,c.y1-c.y0),L.clip(),L.endPath(),L.concatTransformationMatrix(1,0,0,1,0,c.dy),L.drawObject(nm));
+    if(er.length){ops.push(L.setFillingRgbColor(1,1,1));for(const r of er)ops.push(L.rectangle(r[0],r[1],r[2]-r[0],r[3]-r[1]),L.fill());}
+    ops.push(L.popGraphicsState());
+  });
+  pg.pushOperators(...ops);
+}
 async function build(only){
   const{PDFDocument,StandardFonts,rgb,degrees,BlendMode,LineCapStyle}=PDFLib;
   const out=await PDFDocument.create(),F={},IM={};
@@ -1096,8 +1271,9 @@ async function build(only){
     if(used.has(pg))[pg]=await out.copyPages(S.src[p.src].lib,[p.idx]);  // pàgina duplicada
     used.add(pg);out.addPage(pg);
     if(p.rot)pg.setRotation(degrees(((pg.getRotation().angle+p.rot)%360+360)%360));
+    if(p.gp&&p.gp.length)gapPage(out,pg,p.gp);
     const oc=S.src[p.src].ocr&&S.src[p.src].ocr[p.idx];
-    if(oc&&oc.words.length){try{ocrLayer(pg,await font('Helvetica'),oc,new Set(p.an.filter(a=>a.k!=null).map(a=>a.k)));}catch(e){console.warn('OCR',e);}}
+    if(oc&&oc.words.length){try{ocrLayer(pg,await font('Helvetica'),oc,new Set(p.an.filter(a=>a.k!=null).map(a=>a.k)),p);}catch(e){console.warn('OCR',e);}}
     for(const a of p.an){
       const C=col(a.c);
       if(hasCm(a)){cmAnnot(out,pg,a);continue;}
