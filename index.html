@@ -271,6 +271,18 @@ input.ff[type=radio]:checked::before{content:"";width:.5em;height:.5em;border-ra
 .keep{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:14px;color:var(--mu)}
 .keep input{accent-color:var(--acc);width:18px;height:18px}
 .act{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+#ocrM .card{width:min(480px,100%)}
+#ocrM p.d{margin:-4px 0 14px;color:var(--mu);font-size:14px;line-height:1.45}
+.orow{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.orow>b{font-size:13px;color:var(--mu)}
+.orow label{display:flex;align-items:center;gap:8px;font-size:15px;cursor:pointer}
+.orow input{accent-color:var(--acc);width:18px;height:18px;margin:0}
+#oLang{height:40px;border:1px solid var(--ln);border-radius:10px;background:var(--ch);padding:0 10px;font-size:15px}
+#oProg{margin:4px 0 0}
+#oProg div{height:8px;border-radius:4px;background:var(--hv);overflow:hidden}
+#oProg i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+#oProg span{display:block;margin-top:8px;font-size:13.5px;color:var(--mu);font-weight:600}
+#oRes{font-size:15px;line-height:1.45;margin:0}
 .act .ib{border:1px solid var(--ln)}
 .act .pri{border-color:var(--acc)}
 </style>
@@ -285,6 +297,32 @@ input.ff[type=radio]:checked::before{content:"";width:.5em;height:.5em;border-ra
     <div data-p="saved" hidden><div id="sList"></div></div>
     <label class="keep"><input type="checkbox" id="sKeep" checked> Desa-la en aquest navegador per a la propera vegada</label>
     <div class="act"><button class="ib" id="sCancel">Cancel·la</button><button class="ib pri" id="sOk">Col·loca la signatura</button></div>
+  </div>
+</div>
+<div id="ocrM" class="mod" hidden role="dialog" aria-modal="true" aria-labelledby="oT">
+  <div class="card">
+    <h2 id="oT">Reconeix el text (OCR)</h2>
+    <p class="d">Converteix pàgines escanejades o fotos en text que es pot cercar, copiar i editar. Tot passa al teu dispositiu. La primera vegada es descarreguen el motor i els diccionaris de l'idioma (uns quants MB).</p>
+    <div id="oForm">
+      <div class="orow"><b>Pàgines</b>
+        <label><input type="radio" name="oPg" id="oCur" checked> <span id="oCurT">Aquesta pàgina</span></label>
+        <label><input type="radio" name="oPg" id="oAll"> Totes les pàgines</label>
+        <label><input type="checkbox" id="oSkip" checked> Salta les pàgines que ja tenen text</label>
+      </div>
+      <div class="orow"><b>Idioma del document</b>
+        <select id="oLang" aria-label="Idioma del document">
+          <option value="cat+spa">Català i castellà</option>
+          <option value="cat">Català</option>
+          <option value="spa">Castellà</option>
+          <option value="eng">Anglès</option>
+          <option value="fra">Francès</option>
+          <option value="cat+spa+eng">Català, castellà i anglès</option>
+        </select>
+      </div>
+    </div>
+    <div id="oProg" hidden><div><i id="oBar"></i></div><span id="oSt">Preparant…</span></div>
+    <p id="oRes" hidden></p>
+    <div class="act"><button class="ib" id="oCopy" hidden>Copia el text</button><button class="ib" id="oCancel">Cancel·la</button><button class="ib pri" id="oGo">Reconeix</button></div>
   </div>
 </div>
 <div id="drop" hidden>Deixa anar el PDF</div>
@@ -318,7 +356,8 @@ const TOOLS=[
  ['arrow','Fletxa','a',I('<path d="M5 19L19 5M10 5h9v9"/>')],
  ['wo','Tapa','w',I('<path d="M7 20h13"/><path d="M4.5 15.5l8.5-8.5 6 6-6.5 6.5H8.5z"/><path d="M9 11l6 6"/>')],
  ['sign','Signa','s',I('<path d="M3 16c3 0 4.5-9 6.5-9S9 16 12 16s3-5 5-5 1 3.5 4 3.5"/><path d="M3 20.5h18"/>')],
- ['img','Imatge','i',I('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 8"/>')]
+ ['img','Imatge','i',I('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 8"/>')],
+ ['ocr','OCR','k',I('<path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3"/><path d="M8 9h8M8 12h8M8 15h5"/>')]
 ];
 const DRAWT=new Set(['hl','draw','rect','ell','arrow','wo','place']);
 
@@ -341,7 +380,14 @@ async function addSource(bytes){
 async function getPg(si,i){const s=S.src[si];return s.cache[i]||(s.cache[i]=await s.doc.getPage(i+1));}
 async function mkPages(si){const n=S.src[si].doc.numPages,out=[];for(let i=0;i<n;i++)out.push({id:uid++,src:si,idx:i,rot:0,an:[],pdf:await getPg(si,i)});return out;}
 const tcOf=p=>S.src[p.src].tc[p.idx];
-async function loadTc(p){const s=S.src[p.src];return s.tc[p.idx]||(s.tc[p.idx]=await p.pdf.getTextContent());}
+async function loadTc(p){
+  const s=S.src[p.src];if(s.tc[p.idx])return s.tc[p.idx];
+  const t=await p.pdf.getTextContent(),o=s.ocr&&s.ocr[p.idx];
+  // el text reconegut per OCR s'afegeix com si fos text del PDF: així funcionen la cerca i «Edita text»
+  if(o){o.base=t.items.length;for(const w of o.words){const th=w.r*Math.PI/180,c=Math.cos(th),n=Math.sin(th);
+    t.items.push({str:w.s,width:w.w,height:w.size,transform:[w.size*w.sx*c,w.size*w.sx*n,-w.size*n,w.size*c,w.o[0],w.o[1]],fontName:'',ocr:true});}}
+  return s.tc[p.idx]=t;
+}
 
 /* ---------- desfer ---------- */
 const snapOf=()=>JSON.stringify(S.pages.map(p=>({id:p.id,src:p.src,idx:p.idx,rot:p.rot,an:p.an})));
@@ -777,6 +823,7 @@ function up(p,e){
 function setTool(t){
   if(t==='sign'){openSig();return;}
   if(t==='img'){$('#fImg').click();return;}
+  if(t==='ocr'){openOcr();return;}
   commitEdit();const was=S.tool;S.tool=t;
   if(t!=='place'){S.pend=null;$('#ghost').hidden=true;}
   document.querySelectorAll('.tl').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
@@ -861,6 +908,86 @@ async function search(dir){
   const f=document.createElement('div');f.className='flash';Object.assign(f.style,{left:x-2+'px',top:y-2+'px',width:w+4+'px',height:fh*1.25+4+'px'});p.ov.append(f);setTimeout(()=>f.remove(),2700);
   const view=$('#view');view.scrollTo({top:p.el.offsetTop+y-view.clientHeight/3,left:Math.max(0,p.el.offsetLeft+x-view.clientWidth/2),behavior:'smooth'});
   setCur(S.pages.indexOf(p),true);
+}
+
+/* ---------- OCR (Tesseract.js, al navegador) ---------- */
+const TESS='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+let tess=null,tessLang='',ocrLog=null,ocrRun=null,ocrFont=null,ocrText='';
+try{const l=localStorage.getItem('plec-ocr-lang');if(l&&[...$('#oLang').options].some(o=>o.value===l))$('#oLang').value=l;}catch(e){}
+function ocrUI(st){  // st: 'form' | 'run' | 'done'
+  $('#oForm').hidden=st!=='form';$('#oProg').hidden=st!=='run';$('#oRes').hidden=st!=='done';
+  $('#oGo').hidden=st!=='form';$('#oCopy').hidden=!(st==='done'&&ocrText);
+  $('#oCancel').textContent=st==='done'?'Tanca':'Cancel·la';
+}
+function openOcr(){
+  commitEdit();if(!S.pages.length)return;
+  $('#oCurT').textContent=`Aquesta pàgina (${S.cur+1})`;$('#oAll').nextSibling.textContent=` Totes les pàgines (${S.pages.length})`;
+  ocrUI('form');$('#ocrM').hidden=false;
+}
+async function closeOcr(){
+  if(ocrRun){ocrRun.stop=true;const w=tess;tess=null;tessLang='';try{await w&&w.terminate();}catch(e){}}  // atura el reconeixement en curs
+  $('#ocrM').hidden=true;
+}
+const ocrProg=(f,msg)=>{$('#oBar').style.width=Math.round(f*100)+'%';if(msg)$('#oSt').textContent=msg;};
+async function tessW(lang){
+  if(!window.Tesseract)await new Promise((ok,ko)=>{const s=document.createElement('script');s.src=TESS;s.onload=ok;s.onerror=()=>ko(new Error("No s'ha pogut carregar el motor d'OCR. La primera vegada cal connexió a internet."));document.head.append(s);});
+  if(tess&&tessLang===lang)return tess;
+  if(tess){try{await tess.terminate();}catch(e){}tess=null;}
+  tess=await Tesseract.createWorker(lang,1,{logger:m=>ocrLog&&ocrLog(m)});tessLang=lang;return tess;
+}
+async function runOcr(){
+  const lang=$('#oLang').value,skip=$('#oSkip').checked;try{localStorage.setItem('plec-ocr-lang',lang);}catch(e){}
+  const list=$('#oAll').checked?S.pages.slice():[S.pages[S.cur]],run=ocrRun={stop:false};
+  ocrUI('run');ocrProg(0,'Carregant el motor d\'OCR…');ocrText='';
+  if(!ocrFont)ocrFont=await (await PDFLib.PDFDocument.create()).embedFont(PDFLib.StandardFonts.Helvetica);
+  const cs=new Set(ocrFont.getCharacterSet()),clean=s=>[...s].map(ch=>cs.has(ch.codePointAt(0))?ch:'?').join('');
+  let done=0,nw=0,np=0,skipped=0;const seen=new Set(),texts=[];
+  try{
+    ocrLog=m=>{if(run.stop)return;
+      if(m.status==='recognizing text')ocrProg((done+m.progress)/list.length,`Llegint la pàgina ${done+1} de ${list.length}… ${Math.round(m.progress*100)}%`);
+      else if(/language/i.test(m.status))ocrProg(0,'Descarregant l\'idioma…'+(m.progress>0&&m.progress<1?' '+Math.round(m.progress*100)+'%':''));};
+    const w=await tessW(lang);
+    for(const p of list){
+      if(run.stop)return;
+      const key=p.src+':'+p.idx;if(seen.has(key)){done++;continue;}seen.add(key);
+      if(skip){const t=await loadTc(p);if(t.items.some(it=>it.str&&it.str.trim())){skipped++;done++;continue;}}
+      ocrProg(done/list.length,`Preparant la pàgina ${done+1} de ${list.length}…`);
+      // es renderitza a ~300 ppp (el costat llarg, uns 3000 px)
+      const v1=vp(p,1),k=Math.min(4.2,3000/Math.max(v1.width,v1.height)),v=vp(p,k),c=document.createElement('canvas');
+      c.width=Math.round(v.width);c.height=Math.round(v.height);const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+      await p.pdf.render({canvasContext:g,viewport:v}).promise;
+      const{data}=await w.recognize(c);if(run.stop)return;
+      const R=tr(p),words=[];
+      for(const x of data.words||[]){
+        const s=clean((x.text||'').trim());if(!s||x.confidence<20)continue;
+        const b=x.bbox,wpt=(b.x1-b.x0)/k,hpt=(b.y1-b.y0)/k;if(wpt<=0||hpt<=0)continue;
+        const bl=x.baseline&&isFinite(x.baseline.y0)?Math.max(b.y0,Math.min(b.y1,(x.baseline.y0+x.baseline.y1)/2)):b.y1-(b.y1-b.y0)*.2;
+        const size=Math.max(3,hpt),w1=ocrFont.widthOfTextAtSize(s,1)||1;
+        words.push({s,o:v.convertToPdfPoint(b.x0,bl),size,sx:wpt/(w1*size),r:R,w:wpt});
+      }
+      const src=S.src[p.src];(src.ocr||(src.ocr={}))[p.idx]={words,base:0};src.tc[p.idx]=undefined;
+      nw+=words.length;np++;done++;if(data.text&&data.text.trim())texts.push(data.text.trim());
+    }
+  }catch(e){if(run.stop)return;console.error(e);ocrUI('done');$('#oRes').textContent=(e&&e.message)||"No s'ha pogut fer el reconeixement.";return;}
+  finally{if(ocrRun===run)ocrRun=null;ocrLog=null;}
+  lastQ='';for(const p of S.pages)if(S.tool==='edit')drawOv(p);
+  ocrText=texts.join('\n\n');ocrUI('done');
+  $('#oRes').textContent=np?`S'han reconegut ${nw} paraules a ${np===1?'1 pàgina':np+' pàgines'}. Ara les pots cercar (Ctrl+F) i retocar amb «Edita text», i en desar el PDF el text queda incrustat.`:'No hi havia cap pàgina per reconèixer.';
+  if(skipped)$('#oRes').textContent+=` ${skipped===1?'1 pàgina ja tenia':skipped+' pàgines ja tenien'} text i s'ha${skipped===1?'':'n'} saltat.`;
+}
+$('#oGo').addEventListener('click',runOcr);
+$('#oCancel').addEventListener('click',closeOcr);
+$('#oCopy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(ocrText);toast('Text copiat');}catch(e){toast("No s'ha pogut copiar");}});
+$('#ocrM').addEventListener('pointerdown',e=>{if(e.target.id==='ocrM'&&!ocrRun)closeOcr();});
+// en desar: les paraules reconegudes van com a text invisible (mode 3) damunt la imatge, com fan els PDF escanejats amb OCR
+function ocrLayer(pg,f,oc,used){
+  const L=PDFLib,key=pg.node.newFontDictionary('PlecOCR',f.ref),ops=[L.pushGraphicsState(),L.beginText(),L.setTextRenderingMode(L.TextRenderingMode.Invisible)];
+  oc.words.forEach((w,j)=>{
+    if(used.has(oc.base+j))return;  // paraula reescrita amb «Edita text»
+    const th=w.r*Math.PI/180,c=Math.cos(th),n=Math.sin(th);
+    ops.push(L.setFontAndSize(key,w.size),L.setTextMatrix(w.sx*c,w.sx*n,-n,c,w.o[0],w.o[1]),L.showText(f.encodeText(w.s)));
+  });
+  ops.push(L.endText(),L.popGraphicsState());pg.pushOperators(...ops);
 }
 
 /* ---------- comentaris que ja porta el PDF ---------- */
@@ -969,6 +1096,8 @@ async function build(only){
     if(used.has(pg))[pg]=await out.copyPages(S.src[p.src].lib,[p.idx]);  // pàgina duplicada
     used.add(pg);out.addPage(pg);
     if(p.rot)pg.setRotation(degrees(((pg.getRotation().angle+p.rot)%360+360)%360));
+    const oc=S.src[p.src].ocr&&S.src[p.src].ocr[p.idx];
+    if(oc&&oc.words.length){try{ocrLayer(pg,await font('Helvetica'),oc,new Set(p.an.filter(a=>a.k!=null).map(a=>a.k)));}catch(e){console.warn('OCR',e);}}
     for(const a of p.an){
       const C=col(a.c);
       if(hasCm(a)){cmAnnot(out,pg,a);continue;}
@@ -1143,6 +1272,7 @@ view.addEventListener('pointerleave',()=>{$('#ghost').hidden=true;});
 
 addEventListener('keydown',e=>{
   if(!$('#mod').hidden){if(e.key==='Escape')closeSig();return;}
+  if(!$('#ocrM').hidden){if(e.key==='Escape')closeOcr();return;}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save();return;}
   const tg=e.target;if(tg.isContentEditable||/^(INPUT|SELECT|TEXTAREA)$/.test(tg.tagName))return;
   const m=e.ctrlKey||e.metaKey,k=e.key.toLowerCase();
