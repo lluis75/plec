@@ -150,6 +150,18 @@ body.t-text .ov{cursor:text}
 .im{position:absolute;transform-origin:0 0;cursor:move;user-select:none;-webkit-user-drag:none}
 .selb{position:absolute;border:1.5px dashed var(--acc);border-radius:2px;pointer-events:none}
 .hd{position:absolute;right:-8px;bottom:-8px;width:16px;height:16px;background:#fff;border:2.5px solid var(--acc);border-radius:4px;pointer-events:auto;cursor:nwse-resize}
+.fm{position:absolute;inset:0;pointer-events:none;color-scheme:light}
+.ff{position:absolute;margin:0;padding:0 2px;border:0;border-radius:1px;background:#dfe8ffd9;color:#000;font-family:Helvetica,Arial,sans-serif;line-height:1.15;outline:0;box-shadow:inset 0 0 0 1px #8aa2dd;pointer-events:none}
+body.fill .ff{pointer-events:auto}
+.ff:hover{box-shadow:inset 0 0 0 1.5px #5b7bd0}
+.ff:focus{background:#fff;box-shadow:inset 0 0 0 1.5px var(--acc)}
+.ff:disabled{background:#eef0f4b3;box-shadow:none}
+textarea.ff{resize:none;padding:1px 2px;overflow:auto}
+select.ff{padding:0 1px;cursor:pointer}
+input.ff[type=checkbox],input.ff[type=radio]{appearance:none;-webkit-appearance:none;display:grid;place-content:center;cursor:pointer;padding:0}
+input.ff[type=radio]{border-radius:50%}
+input.ff[type=checkbox]:checked::before{content:"✓";font-weight:700;line-height:1}
+input.ff[type=radio]:checked::before{content:"";width:.5em;height:.5em;border-radius:50%;background:#000}
 .etx{position:absolute;cursor:text;border-radius:2px;background:#ff4b2b12;box-shadow:inset 0 0 0 1px #ff4b2b4d}
 .etx:hover{background:#ff4b2b2e;box-shadow:inset 0 0 0 1.5px var(--acc)}
 .flash{position:absolute;background:#ffcf00;mix-blend-mode:multiply;border-radius:2px;pointer-events:none;animation:fl 2.6s forwards}
@@ -305,20 +317,21 @@ function layout(){
   io=new IntersectionObserver(es=>{for(const e of es){const p=e.target._p;p.vis=e.isIntersecting;if(p.vis)renderPage(p);}},{root:$('#view'),rootMargin:'900px 0px'});
   S.pages.forEach(p=>{
     const el=document.createElement('div');el.className='pg';el._p=p;p.el=el;
-    const cv=document.createElement('canvas'),ov=document.createElement('div');ov.className='ov';
-    el.append(cv,ov);p.cv=cv;p.ov=ov;p.rk=null;
+    const cv=document.createElement('canvas'),ov=document.createElement('div'),fm=document.createElement('div');ov.className='ov';fm.className='fm';
+    el.append(cv,ov,fm);p.cv=cv;p.ov=ov;p.fm=fm;p.rk=null;
     bindOv(p);size(p);pagesEl.append(el);io.observe(el);
   });
   $('#empty').hidden=S.pages.length>0;
   renderThumbs();setCur(Math.max(0,Math.min(S.cur,S.pages.length-1)));
 }
-function size(p){p.v=vp(p);p.el.style.width=p.v.width+'px';p.el.style.height=p.v.height+'px';drawOv(p);}
+function size(p){p.v=vp(p);p.el.style.width=p.v.width+'px';p.el.style.height=p.v.height+'px';drawOv(p);drawFm(p);}
 async function renderPage(p){
   const key=S.zoom+'|'+tr(p);if(p.rk===key)return;p.rk=key;
   if(p.task){try{p.task.cancel();}catch(e){}}
   const v=p.v,d=Math.min(window.devicePixelRatio||1,2),off=document.createElement('canvas');
   off.width=Math.floor(v.width*d);off.height=Math.floor(v.height*d);
-  const t=p.pdf.render({canvasContext:off.getContext('2d'),viewport:v,transform:d!==1?[d,0,0,d,0,0]:undefined});p.task=t;
+  // ENABLE_FORMS: els camps de formulari no es pinten al canvas, els posa la capa .fm
+  const t=p.pdf.render({canvasContext:off.getContext('2d'),viewport:v,transform:d!==1?[d,0,0,d,0,0]:undefined,annotationMode:pdfjsLib.AnnotationMode.ENABLE_FORMS});p.task=t;
   try{await t.promise;}catch(e){if(p.rk===key)p.rk=null;return;}
   if(p.rk!==key)return;
   p.cv.width=off.width;p.cv.height=off.height;p.cv.getContext('2d').drawImage(off,0,0);
@@ -387,6 +400,114 @@ function edBoxes(p){
     Object.assign(x.style,{left:r.x+'px',top:r.y+'px',width:r.w+'px',height:r.h+'px'});f.append(x);
   });
   p.ov.append(f);
+}
+
+/* ---------- formularis ---------- */
+// valors per font i per nom de camp (com al PDF: widgets amb el mateix nom comparteixen valor)
+const fvOf=si=>S.src[si].fv||(S.src[si].fv={});
+const isFld=a=>a.subtype==='Widget'&&!a.hidden&&a.fieldName&&(a.fieldType==='Tx'||a.fieldType==='Ch'||(a.fieldType==='Btn'&&(a.checkBox||a.radioButton)));
+async function loadAn(p){const s=S.src[p.src];s.an=s.an||{};return s.an[p.idx]||(s.an[p.idx]=(await p.pdf.getAnnotations({intent:'display'})).filter(isFld));}
+function initV(fv,a){
+  if(a.fieldName in fv)return;let v=a.fieldValue;
+  if(Array.isArray(v))v=v[0];
+  fv[a.fieldName]=a.fieldType==='Btn'?(v&&v!=='Off'?String(v):'Off'):(v==null?'':String(v));
+}
+function drawFm(p){
+  const fm=p.fm;if(!fm||!p.v)return;
+  const s=S.src[p.src],L=s.an&&s.an[p.idx];
+  if(!L){loadAn(p).then(l=>{if(l.length&&p.fm&&p.fm.isConnected)drawFm(p);}).catch(()=>{});return;}
+  fm.textContent='';if(!L.length)return;
+  const fv=fvOf(p.src),z=S.zoom;
+  for(const a of L){
+    initV(fv,a);const r=box(p,[a.rect[0],a.rect[1]],[a.rect[2],a.rect[3]]),n=a.fieldName;
+    const da=(a.defaultAppearanceData&&a.defaultAppearanceData.fontSize)||0;
+    let el,fs=da?da*z:Math.min(r.h*.68,11*z);
+    if(a.fieldType==='Tx'){
+      el=document.createElement(a.multiLine?'textarea':'input');
+      if(!a.multiLine)el.type=a.password?'password':'text';
+      // mida automàtica (0 al PDF): pdf.js l'omple a l'alçada del camp; en multilínia la fem llegible
+      if(a.multiLine&&fs>Math.min(r.h*.4,16*z))fs=11*z;else fs=Math.min(fs,r.h*.8);
+      if(a.maxLen)el.maxLength=a.maxLen;
+      if(a.comb&&a.maxLen){el.style.letterSpacing=Math.max(0,r.w/a.maxLen-fs*.56)+'px';el.style.paddingLeft=Math.max(0,r.w/a.maxLen/2-fs*.28)+'px';}
+      el.style.textAlign=['left','center','right'][a.textAlignment||0]||'left';
+      el.value=fv[n];el.spellcheck=false;
+    }else if(a.fieldType==='Ch'){
+      el=document.createElement('select');
+      const opts=a.options||[];
+      if(!opts.some(o=>o.exportValue===fv[n]))el.append(new Option('',fv[n]));
+      for(const o of opts)el.append(new Option(o.displayValue,o.exportValue));
+      if(!a.combo)el.size=Math.max(2,Math.min(opts.length,Math.floor(r.h/(fs*1.25))||2));
+      el.value=fv[n];
+    }else{
+      el=document.createElement('input');el.type=a.radioButton?'radio':'checkbox';
+      el.dataset.on=a.radioButton?a.buttonValue:a.exportValue;el.checked=fv[n]===el.dataset.on;
+      if(a.radioButton)el.name='plec'+p.id+':'+n;  // grup natiu per pàgina; fSet sincronitza la resta
+      fs=Math.min(r.w,r.h)*.8;
+    }
+    el.className='ff';el.dataset.n=n;el.dataset.s=p.src;el.title=a.alternativeText||n;el.setAttribute('aria-label',a.alternativeText||n);
+    if(a.readOnly)el.disabled=true;
+    Object.assign(el.style,{left:r.x+'px',top:r.y+'px',width:r.w+'px',height:r.h+'px',fontSize:Math.max(5,fs)+'px'});
+    fm.append(el);
+  }
+}
+function fSet(el){
+  const si=+el.dataset.s,n=el.dataset.n,s=S.src[si];let v;
+  if(el.type==='checkbox')v=el.checked?el.dataset.on:'Off';
+  else if(el.type==='radio'){if(!el.checked)return;v=el.dataset.on;}
+  else v=el.value;
+  fvOf(si)[n]=v;(s.touched||(s.touched=new Set())).add(n);
+  document.querySelectorAll('.ff').forEach(o=>{
+    if(o===el||+o.dataset.s!==si||o.dataset.n!==n)return;
+    if(o.type==='checkbox'||o.type==='radio')o.checked=v===o.dataset.on;else if(o.value!==v)o.value=v;
+  });
+}
+pagesEl.addEventListener('input',e=>{if(e.target.classList.contains('ff'))fSet(e.target);});
+pagesEl.addEventListener('change',e=>{if(e.target.classList.contains('ff'))fSet(e.target);});
+document.body.classList.add('fill');
+// passa els valors al document pdf-lib de la font i en regenera l'aparença
+function fillLib(s){
+  if(!s.touched||!s.touched.size)return true;
+  const{PDFTextField,PDFCheckBox,PDFRadioGroup,PDFDropdown,PDFOptionList}=PDFLib;
+  let form;try{form=s.lib.getForm();}catch(e){return true;}
+  for(const n of s.touched){
+    const v=s.fv[n];let f;try{f=form.getField(n);}catch(e){continue;}
+    try{
+      if(f instanceof PDFTextField){
+        f.setText(v||undefined);
+        // multilínia amb mida automàtica (0) o desmesurada: pdf-lib hi posaria una lletra enorme; fem servir 11 pt
+        if(f.isMultiline())try{
+          const m=/([\d.]+)\s+Tf/.exec(f.acroField.getDefaultAppearance()||''),sz=m?+m[1]:0,h=f.acroField.getWidgets()[0].getRectangle().height;
+          if(!sz||sz>Math.min(h*.4,16))f.setFontSize(11);
+        }catch(e){}
+      }
+      else if(f instanceof PDFCheckBox)v&&v!=='Off'?f.check():f.uncheck();
+      else if(f instanceof PDFRadioGroup){
+        if(!v||v==='Off')f.clear();
+        else{const o=f.getOptions();f.select(o.includes(v)?v:/^\d+$/.test(v)&&o[+v]!=null?o[+v]:v);}  // amb /Opt, l'estat és l'índex
+      }
+      else if(f instanceof PDFDropdown||f instanceof PDFOptionList){if(v)f.select(v);else f.clear();}
+    }catch(e){console.warn('Camp',n,e);}
+  }
+  s.touched.clear();
+  try{form.updateFieldAppearances();return true;}catch(e){console.warn(e);return false;}
+}
+// després de copiar pàgines, torna a lligar els camps al formulari (AcroForm) del PDF nou
+function keepForm(out,needAp){
+  const{PDFName,PDFDict,PDFRef,PDFBool}=PDFLib,ctx=out.context,roots=new Set();
+  const W=PDFName.of('Widget'),ST=PDFName.of('Subtype'),PA=PDFName.of('Parent'),T=PDFName.of('T');
+  for(const pg of out.getPages()){
+    const an=pg.node.Annots();if(!an)continue;
+    for(let i=0;i<an.size();i++){
+      let r=an.get(i),d=ctx.lookup(r);
+      if(!(r instanceof PDFRef)||!(d instanceof PDFDict)||d.get(ST)!==W)continue;
+      for(let k=0;k<32&&d.get(PA);k++){r=d.get(PA);d=ctx.lookup(r);}
+      if(r instanceof PDFRef&&d instanceof PDFDict&&d.get(T))roots.add(r);
+    }
+  }
+  if(!roots.size)return;
+  const af=out.getForm().acroForm.dict;
+  af.set(PDFName.of('Fields'),ctx.obj([...roots]));
+  if(needAp)af.set(PDFName.of('NeedAppearances'),PDFBool.True);
 }
 
 /* ---------- edició de text ---------- */
@@ -514,7 +635,7 @@ function setTool(t){
   commitEdit();const was=S.tool;S.tool=t;
   if(t!=='place'){S.pend=null;$('#ghost').hidden=true;}
   document.querySelectorAll('.tl').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
-  document.body.classList.toggle('draw',DRAWT.has(t));document.body.classList.toggle('t-text',t==='text');
+  document.body.classList.toggle('draw',DRAWT.has(t));document.body.classList.toggle('t-text',t==='text');document.body.classList.toggle('fill',t==='select');
   if(t!=='select'&&S.sel){const o=S.sel.p;S.sel=null;drawOv(o);}
   if(was==='edit'||t==='edit')for(const p of S.pages)drawOv(p);
   updProps();
@@ -598,11 +719,12 @@ async function search(dir){
 async function openFiles(files,append){
   const list=[...files].filter(f=>/pdf/i.test(f.type)||/\.pdf$/i.test(f.name));
   if(!list.length){toast('Tria un fitxer PDF');return;}
-  let first=true,added=0;
+  let first=true,added=0,form=false;
   for(const f of list){
     busy(true,'Obrint '+f.name+'…');
     try{
       const bytes=new Uint8Array(await f.arrayBuffer()),si=await addSource(bytes),ps=await mkPages(si);
+      try{const fo=await S.src[si].doc.getFieldObjects();if(fo&&Object.keys(fo).length)form=true;}catch(e){}
       if(first){commitEdit();snap();first=false;}
       if(!append||S.sample){S.pages=ps;S.name=f.name;S.sample=false;S.cur=0;append=true;$('#banner').hidden=true;}
       else{S.pages.push(...ps);added+=ps.length;}
@@ -610,6 +732,7 @@ async function openFiles(files,append){
   }
   busy(false);S.sel=null;$('#fname').textContent=S.name;layout();
   if(added){toast(`S'han afegit ${added} pàgines al final`);goPage(S.pages.length-added,true);}else{fitW();goPage(0);}
+  if(form&&!added){if(S.tool!=='select')setTool('select');toast('Aquest PDF té un formulari: clica els camps blaus per omplir-los');}
   updProps();
 }
 const FK=(f,b)=>(f||'Helvetica')+(b?'Bold':'');
@@ -618,9 +741,18 @@ async function build(only){
   const{PDFDocument,StandardFonts,rgb,degrees,BlendMode,LineCapStyle}=PDFLib;
   const out=await PDFDocument.create(),F={},IM={};
   const font=async k=>F[k]||(F[k]=await out.embedFont(StandardFonts[k]||StandardFonts.Helvetica));
-  for(const p of(only||S.pages)){
-    const s=S.src[p.src];if(!s.lib)s.lib=await PDFDocument.load(s.bytes,{ignoreEncryption:true});
-    const[pg]=await out.copyPages(s.lib,[p.idx]);out.addPage(pg);
+  const list=only||S.pages,pre=new Map(),used=new Set();let apOk=true;
+  // una sola còpia per font: així els camps que comparteixen pare no es dupliquen
+  for(const si of new Set(list.map(p=>p.src))){
+    const s=S.src[si];if(!s.lib)s.lib=await PDFDocument.load(s.bytes,{ignoreEncryption:true});
+    if(!fillLib(s))apOk=false;
+    const want=[...new Set(list.filter(p=>p.src===si).map(p=>p.idx))],cp=await out.copyPages(s.lib,want);
+    pre.set(si,new Map(want.map((ix,k)=>[ix,cp[k]])));
+  }
+  for(const p of list){
+    let pg=pre.get(p.src).get(p.idx);
+    if(used.has(pg))[pg]=await out.copyPages(S.src[p.src].lib,[p.idx]);  // pàgina duplicada
+    used.add(pg);out.addPage(pg);
     if(p.rot)pg.setRotation(degrees(((pg.getRotation().angle+p.rot)%360+360)%360));
     for(const a of p.an){
       const C=col(a.c);
@@ -647,8 +779,9 @@ async function build(only){
       }
     }
   }
+  try{keepForm(out,!apOk);}catch(e){console.warn('Formulari',e);}
   out.setProducer('Plec');out.setModificationDate(new Date());
-  return out.save();
+  return out.save({updateFieldAppearances:false});
 }
 const dlP=(async()=>{try{return window.claude&&window.claude.use?await window.claude.use('downloads'):null;}catch(e){return null;}})();
 async function deliver(fn,bytes){
@@ -792,6 +925,7 @@ view.addEventListener('pointerleave',()=>{$('#ghost').hidden=true;});
 
 addEventListener('keydown',e=>{
   if(!$('#mod').hidden){if(e.key==='Escape')closeSig();return;}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save();return;}
   const tg=e.target;if(tg.isContentEditable||/^(INPUT|SELECT|TEXTAREA)$/.test(tg.tagName))return;
   const m=e.ctrlKey||e.metaKey,k=e.key.toLowerCase();
   if(m&&k==='z'){e.preventDefault();e.shiftKey?redo():undo();return;}
